@@ -210,10 +210,44 @@ static void logXRuns(const char* name, oboe::AudioStream* audioStream) {
     }
 }
 
+static void logLatency(const char* name, oboe::AudioStream* audioStream) {
+    __android_log_print(
+        ANDROID_LOG_INFO, "GONG",
+        "%s MMAP: %s",
+        name,
+        oboe::OboeExtensions::isMMapUsed(audioStream) ? "yes" : "no"
+    );
+
+    __android_log_print(
+        ANDROID_LOG_INFO, "GONG",
+        "%s latency query: API=%s, state=%s",
+        name,
+        oboe::convertToText(audioStream->getAudioApi()),
+        oboe::convertToText(audioStream->getState())
+    );
+    const auto result = audioStream->calculateLatencyMillis();
+
+    if (result) {
+        __android_log_print(
+            ANDROID_LOG_INFO, "GONG",
+            "%s estimated latency: %.2f ms",
+            name, result.value()
+        );
+    } else {
+        __android_log_print(
+            ANDROID_LOG_WARN, "GONG",
+            "%s latency unavailable: %s",
+            name, oboe::convertToText(result.error())
+        );
+    }
+}
+
 int AudioEngine::stop() {
     if (stream == nullptr) {
         return 0;
     }
+
+    logLatency("Output", stream.get());
 
     logXRuns("Output", stream.get());
 
@@ -298,6 +332,8 @@ int AudioEngine::stopInput() {
     if (inputStream == nullptr) {
         return 0;
     }
+
+    logLatency("Input", inputStream.get());
 
     logXRuns("Input", inputStream.get());
 
