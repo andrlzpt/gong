@@ -64,6 +64,40 @@ public:
         capturedSamples.store(0, std::memory_order_relaxed);
     }
 
+    // Call somente após ter fechado o input stream com sucesso.
+    void logCaptureStats() const {
+        const uint32_t count = capturedSamples.load(std::memory_order_acquire);
+
+        if (count == 0) {
+            __android_log_print(
+                ANDROID_LOG_INFO, "GONG",
+                "Capture stats: no samples"
+            );
+
+            return;
+        }
+
+        double sumSquares = 0.0;
+        float capturePeak = 0.0f;
+
+        for (uint32_t i = 0; i < count; ++i) {
+            const float sample = captured[i];
+            capturePeak = std::max(capturePeak, std::fabs(sample));
+            sumSquares += static_cast<double>(sample) * sample;
+        }
+
+        const double rms = std::sqrt(sumSquares / count);
+        const double peakDb = 20.0 * std::log10(std::max<double>(capturePeak, 0.000001));
+        const double rmsDb = 20.0 * std::log10(std::max(rms, 0.000001));
+
+        __android_log_print(
+            ANDROID_LOG_INFO, "GONG",
+            "Capture stats: peak=%.6f (%.2f dBFS), RMS=%.6f (%.2f dBFS)",
+            static_cast<double>(capturePeak), peakDb,
+            rms, rmsDb  
+        );
+    }
+
     oboe::DataCallbackResult onAudioReady(
             oboe::AudioStream* stream,
             void* audioData,
@@ -387,6 +421,8 @@ int AudioEngine::stopInput() {
         "Captured test samples: %u",
         static_cast<unsigned int>(count)
     );
+
+    inputCallback->logCaptureStats();
 
     inputStream.reset();
     inputCallback.reset();
