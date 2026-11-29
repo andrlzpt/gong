@@ -11,10 +11,11 @@
 class ToneCallback : public oboe::AudioStreamDataCallback {
 private:
     static constexpr double twoPi = 6.283185307179586;
-    static constexpr double frequency = 440.0;
+    static constexpr double frequency = 1000.0;
     static constexpr float amplitude = 0.03f;
     
     double phase = 0.0;
+    int32_t frameInCycle = 0;
 
 public:
     std::atomic<uint32_t> calls{0};
@@ -30,9 +31,25 @@ public:
 
         const int32_t channels = stream->getChannelCount();
 
+        const int32_t sampleRate = stream->getSampleRate();
+        const int32_t pulseStart = sampleRate / 5;
+        const int32_t pulseFrames = sampleRate / 20;
+
         for (int32_t frame = 0; frame < numFrames; ++frame) {
-            const float sample =
-                    amplitude * static_cast<float>(std::sin(phase));
+            float sample = 0.0f;
+
+            const int32_t pulseFrame = frameInCycle - pulseStart;
+
+            if (pulseFrame >= 0 && pulseFrame < pulseFrames) {
+                const double position =
+                        static_cast<double>(pulseFrame) / (pulseFrames - 1);
+
+                const double envelope =
+                        0.5 * (1.0 - std::cos(twoPi * position));
+
+                sample = amplitude
+                        * static_cast<float>(envelope * std::sin(phase));
+            }
 
             for (int32_t channel = 0; channel < channels; ++channel) {
                 samples[frame * channels + channel] = sample;
@@ -42,6 +59,12 @@ public:
             if (phase >= twoPi) {
                 phase -= twoPi;
             }
+
+            frameInCycle++;
+            if (frameInCycle >= sampleRate) {
+                frameInCycle = 0;
+            }
+
         }
 
         calls.fetch_add(1, std::memory_order_relaxed);
@@ -97,6 +120,61 @@ public:
             rms, rmsDb  
         );
     }
+
+    // Call somente após ter fechado o input stream com sucesso.
+    void logToneCandidates(int32_t sampleRate, int32_t channels) const {
+        if (sampleRate < 100 || channels != 1) {
+            __android_log_print(
+                ANDROID_LOG_WARN, "GONG",
+                "Tone detection requires mono input and a valid sample rate"
+            );
+            return;
+        }
+
+        const uint32_t count = capturedSamples.load(std::memory_order_acquire);
+        const uint32_t window = sampleRate / 100;
+        const double twoPi = 6.283185307179586;
+        const double step = twoPi * 1000.0 / sampleRate;
+
+        int64_t lastCandidate = -static_cast<int64_t>(sampleRate);
+        int candidates = 0;
+
+        for (uint32_t start = 0; start + window <= count; start += window) {
+            double real = 0.0;
+            double imaginary = 0.0;
+            double energy = 0.0;
+
+            for (uint32_t i = 0; i < window; i++) {
+                const double sample = captured[start + i];
+                real += sample * std::cos(step * i);
+                imaginary += sample * std::sin(step * i);
+                energy += sample * sample;
+            }
+
+            const double rms = std::sqrt(energy / window);
+            const double score = energy > 0.0 
+                ? 2.0 * (real * real + imaginary * imaginary) / (window * energy)
+                : 0.0;
+            const bool separated = static_cast<int64_t>(start) - lastCandidate >= sampleRate / 4;
+
+            if (rms > 0.0001 && score > 0.6 && separated) {
+                __android_log_print(
+                    ANDROID_LOG_INFO, "GONG",
+                    "Tone candidate: %.1f ms into capture, score=%.2f",
+                    1000.0 * start / sampleRate, score
+                );
+
+                lastCandidate = start;
+                candidates++;
+            }
+
+        }
+        __android_log_print(
+            ANDROID_LOG_INFO, "GONG",
+            "Tone candidates: %d", candidates
+        );
+    }
+
 
     oboe::DataCallbackResult onAudioReady(
             oboe::AudioStream* stream,
@@ -423,6 +501,11 @@ int AudioEngine::stopInput() {
     );
 
     inputCallback->logCaptureStats();
+
+    inputCallback->logToneCandidates(
+        inputStream->getSampleRate(),
+        inputStream->getChannelCount()
+    );
 
     inputStream.reset();
     inputCallback.reset();
