@@ -5,6 +5,8 @@
 #include <memory>
 #include <cmath>
 #include <atomic>
+#include <algorithm>
+#include <vector>
 
 class ToneCallback : public oboe::AudioStreamDataCallback {
 private:
@@ -49,9 +51,18 @@ public:
 };
 
 class InputCallback : public oboe::AudioStreamDataCallback {
+private:
+    std::vector<float> captured;
 public:
     std::atomic<float> peak{0.0f};
     std::atomic<uint32_t> calls{0};
+    std::atomic<uint32_t> capturedSamples{0};
+
+    void prepareCapture(int32_t sampleRate, int32_t channels) {
+        const size_t sampleCount = static_cast<size_t>(sampleRate) * channels * 3;
+        captured.assign(sampleCount, 0.0f);
+        capturedSamples.store(0, std::memory_order_relaxed);
+    }
 
     oboe::DataCallbackResult onAudioReady(
             oboe::AudioStream* stream,
@@ -59,6 +70,19 @@ public:
             int32_t numFrames) override {
         const auto* samples = static_cast<const float*>(audioData);
         const int32_t sampleCount = numFrames *stream->getChannelCount();
+
+        const size_t offset = capturedSamples.load(std::memory_order_relaxed);
+        const size_t remaining = captured.size() - offset;
+        const size_t toCopy = std::min(remaining, static_cast<size_t>(sampleCount));
+
+        if (toCopy > 0) {
+            std::copy_n(samples, toCopy, captured.data() + offset);
+
+            capturedSamples.store(
+                static_cast<uint32_t>(offset + toCopy),
+                std::memory_order_release
+            );
+        }
 
         float blockPeak = 0.0f;
 
@@ -301,6 +325,11 @@ int AudioEngine::startInput() {
         return -1;
     }
 
+    inputCallback->prepareCapture(
+        inputStream->getSampleRate(),
+        inputStream->getChannelCount()
+    );
+
     result = inputStream->requestStart();
 
     if (result != oboe::Result::OK) {
@@ -350,6 +379,14 @@ int AudioEngine::stopInput() {
     if (result != oboe::Result::OK) {
         return -1;
     }
+
+    const uint32_t count = inputCallback->capturedSamples.load(std::memory_order_acquire);
+
+    __android_log_print(
+        ANDROID_LOG_INFO, "GONG",
+        "Captured test samples: %u",
+        static_cast<unsigned int>(count)
+    );
 
     inputStream.reset();
     inputCallback.reset();
