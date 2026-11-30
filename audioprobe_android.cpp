@@ -7,6 +7,17 @@
 #include <atomic>
 #include <algorithm>
 #include <vector>
+#include <time.h>
+
+static int64_t monotonicNanos() {
+    timespec now{};
+
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
+        return 0;
+    }
+
+    return static_cast<int64_t>(now.tv_sec) * 1000000000LL + now.tv_nsec;
+}
 
 class ToneCallback : public oboe::AudioStreamDataCallback {
 private:
@@ -20,10 +31,16 @@ private:
 public:
     std::atomic<uint32_t> calls{0};
 
+    std::atomic<int64_t> firstCallbackNanos{0};
+
     oboe::DataCallbackResult onAudioReady(
             oboe::AudioStream* stream,
             void* audioData,
             int32_t numFrames) override {
+
+        if (calls.load(std::memory_order_relaxed) == 0) {
+            firstCallbackNanos.store(monotonicNanos(), std::memory_order_release);
+        }
         
         auto* samples = static_cast<float*>(audioData);
 
@@ -80,6 +97,7 @@ public:
     std::atomic<float> peak{0.0f};
     std::atomic<uint32_t> calls{0};
     std::atomic<uint32_t> capturedSamples{0};
+    std::atomic<int64_t> firstCallbackNanos{0};
 
     void prepareCapture(int32_t sampleRate, int32_t channels) {
         const size_t sampleCount = static_cast<size_t>(sampleRate) * channels * 3;
@@ -180,6 +198,12 @@ public:
             oboe::AudioStream* stream,
             void* audioData,
             int32_t numFrames) override {
+
+        
+        if (calls.load(std::memory_order_relaxed) == 0) {
+            firstCallbackNanos.store(monotonicNanos(), std::memory_order_release);
+        }
+
         const auto* samples = static_cast<const float*>(audioData);
         const int32_t sampleCount = numFrames *stream->getChannelCount();
 
@@ -223,6 +247,8 @@ public:
 static_assert(std::atomic<uint32_t>::is_always_lock_free);
 
 static_assert(std::atomic<float>::is_always_lock_free);
+
+static_assert(std::atomic<int64_t>::is_always_lock_free);
 
 class AudioEngine {
 public:
@@ -405,6 +431,14 @@ int AudioEngine::stop() {
         return -1;
     }
 
+    __android_log_print(
+        ANDROID_LOG_INFO, "GONG",
+        "Output first callback: %lld ns",
+        static_cast<long long>(
+            callback->firstCallbackNanos.load(std::memory_order_acquire)
+        )
+    );
+
     stream.reset();
     callback.reset();
     return 0;
@@ -505,6 +539,13 @@ int AudioEngine::stopInput() {
     inputCallback->logToneCandidates(
         inputStream->getSampleRate(),
         inputStream->getChannelCount()
+    );
+
+    __android_log_print(
+        ANDROID_LOG_INFO, "GONG",
+        "Input first callback: %lld ns",
+        static_cast<long long>(
+            inputCallback->firstCallbackNanos.load(std::memory_order_acquire))
     );
 
     inputStream.reset();
