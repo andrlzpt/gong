@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <vector>
 #include <time.h>
+#include <array>
 
 static int64_t monotonicNanos() {
     timespec now{};
@@ -28,18 +29,45 @@ private:
     double phase = 0.0;
     int32_t frameInCycle = 0;
 
+    struct PulseMarker {
+        int64_t framePosition;
+        int32_t offsetInBlock;
+        int64_t callbackNanos;
+    };
+
+    std::array<PulseMarker, 64> pulseMarkers{};
+    size_t pulseMarkerCount = 0;
+    int64_t renderedFrames = 0;
+
 public:
     std::atomic<uint32_t> calls{0};
 
     std::atomic<int64_t> firstCallbackNanos{0};
 
+    // Call somente apõs ter fechado o outputstream com sucesso
+    void logPulseMarkers() const {
+        for (size_t i = 0; i < pulseMarkerCount; ++i) {
+            const auto& marker = pulseMarkers[i];
+
+            __android_log_print(
+                ANDROID_LOG_INFO, "GONG",
+                "Output pulse: frame=%lld, blockOffset=%d, callback=%lld ns",
+                static_cast<long long>(marker.framePosition),
+                static_cast<int>(marker.offsetInBlock),
+                static_cast<long long>(marker.callbackNanos)
+            );
+        }
+    }
+
     oboe::DataCallbackResult onAudioReady(
             oboe::AudioStream* stream,
             void* audioData,
             int32_t numFrames) override {
+        
+        const int64_t blockNanos = monotonicNanos();
 
         if (calls.load(std::memory_order_relaxed) == 0) {
-            firstCallbackNanos.store(monotonicNanos(), std::memory_order_release);
+            firstCallbackNanos.store(blockNanos, std::memory_order_release);
         }
         
         auto* samples = static_cast<float*>(audioData);
@@ -56,6 +84,14 @@ public:
             float sample = 0.0f;
 
             const int32_t pulseFrame = frameInCycle - pulseStart;
+
+            if (pulseFrame == 0 && pulseMarkerCount < pulseMarkers.size()) {
+                pulseMarkers[pulseMarkerCount++] = {
+                    renderedFrames + frame,
+                    frame,
+                    blockNanos
+                };
+            }
 
             if (pulseFrame >= 0 && pulseFrame < pulseFrames) {
                 const double position =
@@ -83,6 +119,8 @@ public:
             }
 
         }
+
+        renderedFrames += numFrames;
 
         calls.fetch_add(1, std::memory_order_relaxed);
 
@@ -438,6 +476,8 @@ int AudioEngine::stop() {
             callback->firstCallbackNanos.load(std::memory_order_acquire)
         )
     );
+
+    callback->logPulseMarkers();
 
     stream.reset();
     callback.reset();
