@@ -131,6 +131,15 @@ public:
 class InputCallback : public oboe::AudioStreamDataCallback {
 private:
     std::vector<float> captured;
+    struct InputBlock {
+        uint32_t firstSample;
+        uint32_t sampleCount;
+        int64_t callbackNanos;
+    };
+
+    std::array<InputBlock, 4096> inputBlocks{};
+    size_t inputBlockCount = 0;
+
 public:
     std::atomic<float> peak{0.0f};
     std::atomic<uint32_t> calls{0};
@@ -177,6 +186,33 @@ public:
         );
     }
 
+    // Call somente após ter fechado o input stream com sucesso
+    void logCandidateBlock(uint32_t sampleIndex) const {
+        for (size_t i = 0; i < inputBlockCount; ++i) {
+            const auto& block = inputBlocks[i];
+
+            if (sampleIndex >= block.firstSample && 
+                sampleIndex - block.firstSample < block.sampleCount) {
+                __android_log_print(
+                    ANDROID_LOG_INFO, "GONG",
+                    "Input candidate block: firstSample=%u, count=%u, "
+                    "offset=%u, callback=%lld ns",
+                    static_cast<unsigned int>(block.firstSample),
+                    static_cast<unsigned int>(block.sampleCount),
+                    static_cast<unsigned int>(sampleIndex - block.firstSample),
+                    static_cast<long long>(block.callbackNanos)
+                );
+                return;
+            }
+        }
+
+        __android_log_print(
+            ANDROID_LOG_WARN, "GONG",
+            "Input candidate block unavailable: sample=%u",
+            static_cast<unsigned int>(sampleIndex)
+        );
+    }
+
     // Call somente após ter fechado o input stream com sucesso.
     void logToneCandidates(int32_t sampleRate, int32_t channels) const {
         if (sampleRate < 100 || channels != 1) {
@@ -220,6 +256,8 @@ public:
                     1000.0 * start / sampleRate, score
                 );
 
+                logCandidateBlock(start);
+
                 lastCandidate = start;
                 candidates++;
             }
@@ -236,10 +274,11 @@ public:
             oboe::AudioStream* stream,
             void* audioData,
             int32_t numFrames) override {
-
+        
+        const int64_t blockNanos = monotonicNanos();
         
         if (calls.load(std::memory_order_relaxed) == 0) {
-            firstCallbackNanos.store(monotonicNanos(), std::memory_order_release);
+            firstCallbackNanos.store(blockNanos, std::memory_order_release);
         }
 
         const auto* samples = static_cast<const float*>(audioData);
@@ -250,6 +289,15 @@ public:
         const size_t toCopy = std::min(remaining, static_cast<size_t>(sampleCount));
 
         if (toCopy > 0) {
+
+            if (inputBlockCount < inputBlocks.size()) {
+                inputBlocks[inputBlockCount++] = {
+                    static_cast<uint32_t>(offset),
+                    static_cast<uint32_t>(toCopy),
+                    blockNanos
+                };
+            }
+
             std::copy_n(samples, toCopy, captured.data() + offset);
 
             capturedSamples.store(
