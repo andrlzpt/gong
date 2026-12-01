@@ -27,9 +27,12 @@
                 <text class="meter-scale" x="43" y="290" text-anchor="middle">−60</text>
                 <text class="meter-scale" x="277" y="290" text-anchor="middle">0 dBFS</text>
             </svg>
-            <button id="record" class="center-button" type="button" disabled aria-describedby="engine-status">
-                <span class="time">00:00</span><span class="minor">FIRST TAKE</span>
-                <span class="record-action"><span class="record-dot" aria-hidden="true"></span> RECORD</span>
+            <button id="record" class="center-button" type="button" disabled
+                    aria-label="Record first take" aria-describedby="engine-status">
+                <span class="minor">FIRST TAKE</span>
+                <span class="record-symbol" aria-hidden="true"></span>
+                <span class="record-action">RECORD</span>
+                <span class="time">00:00</span>
             </button>
             <div class="input-meter-reading">
                 <h2 id="input-meter-title">INPUT</h2>
@@ -39,7 +42,7 @@
         </section>
         <div class="input-meter-caption">
             <span id="input-meter-state">INACTIVE</span>
-            <p id="input-meter-status" role="status">Native microphone capture is not connected yet.</p>
+            <p id="input-meter-status" role="status">Microphone idle.</p>
         </div>
         <p class="loop-counter">↻ 0 completed loops</p>
         <p class="hint">One idea. One layer at a time.</p>
@@ -49,10 +52,10 @@
             <button id="keep" class="primary" type="button" disabled><span aria-hidden="true">✓</span> Keep</button>
             <button id="mix" type="button" disabled><span aria-hidden="true">◎</span> Mix</button>
         </div>
-        <p id="engine-status" class="engine-status">Recording and playback will be available once the audio engine is connected.</p>
+        <p id="engine-status" class="engine-status">Recording is not available yet.</p>
     </section>
     <footer class="session-meta" aria-label="Session"><span>BASE <strong>—</strong></span><span><strong>0</strong> merges</span></footer>
-    <details class="audio-tests">
+    <details id="audio-tests" class="audio-tests" hidden>
         <summary>Audio tests <span aria-hidden="true">+</span></summary>
         <div class="test-content">
             <section class="test-section" aria-labelledby="permission-title">

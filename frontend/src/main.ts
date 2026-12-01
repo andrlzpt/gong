@@ -1,6 +1,13 @@
 import { AudioService } from '../bindings/changeme';
 import { Events } from '@wailsio/runtime';
 
+// Diagnostic controls are opt-in and never shown in production builds.
+const audioTests = document.getElementById('audio-tests') as HTMLDetailsElement;
+audioTests.hidden = !(
+    import.meta.env.MODE === 'development' &&
+    import.meta.env.VITE_AUDIO_TESTS === 'true'
+);
+
 const microphoneButton = document.getElementById(
     'test-microphone'
 ) as HTMLButtonElement;
@@ -253,7 +260,7 @@ async function stopInput() {
         await AudioService.StopInput();
         inputStatus.textContent = 'Input stopped.';
         inputMeterState.textContent = 'INACTIVE';
-        inputMeterStatus.textContent = 'Microphone stopped. No level reading available.';
+        inputMeterStatus.textContent = 'Microphone idle.';
         startInputButton.disabled = false;
         microphoneButton.disabled = false;
     } catch (error) {
