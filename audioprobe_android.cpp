@@ -44,7 +44,7 @@ public:
 
     std::atomic<int64_t> firstCallbackNanos{0};
 
-    // Call somente apõs ter fechado o outputstream com sucesso
+    // Call somente após ter fechado o output stream com sucesso
     void logPulseMarkers() const {
         for (size_t i = 0; i < pulseMarkerCount; ++i) {
             const auto& marker = pulseMarkers[i];
@@ -57,6 +57,40 @@ public:
                 static_cast<long long>(marker.callbackNanos)
             );
         }
+    }
+
+    // Call somente após ter fechado o output stream com sucesso
+    void logObservedDelay(int64_t inputNanos) const {
+        const PulseMarker* nearest = nullptr;
+
+        for(size_t i = 0; i < pulseMarkerCount; ++i) {
+            const auto& marker = pulseMarkers[i];
+
+            if (marker.callbackNanos <= 0 || marker.callbackNanos > inputNanos) {
+                continue;
+            }
+
+            if (nearest == nullptr || marker.callbackNanos > nearest->callbackNanos) {
+                nearest = &marker;
+            }
+        }
+
+        if (nearest == nullptr || inputNanos - nearest->callbackNanos > 250000000LL) {
+            __android_log_print(
+                ANDROID_LOG_WARN, "GONG",
+                "Observed delay: no matching output pulse within 250 ms"
+            );
+            return;
+        }
+
+        const double delayMs = (inputNanos - nearest->callbackNanos) / 1000000.0;
+
+        __android_log_print(
+            ANDROID_LOG_INFO, "GONG",
+            "Observed callback delay: %.2f ms; outputFrame=%lld",
+            delayMs,
+            static_cast<long long>(nearest->framePosition)
+        );
     }
 
     oboe::DataCallbackResult onAudioReady(
@@ -187,7 +221,7 @@ public:
     }
 
     // Call somente após ter fechado o input stream com sucesso
-    void logCandidateBlock(uint32_t sampleIndex) const {
+    void logCandidateBlock(uint32_t sampleIndex, const ToneCallback* reference = nullptr) const {
         for (size_t i = 0; i < inputBlockCount; ++i) {
             const auto& block = inputBlocks[i];
 
@@ -202,6 +236,10 @@ public:
                     static_cast<unsigned int>(sampleIndex - block.firstSample),
                     static_cast<long long>(block.callbackNanos)
                 );
+
+                if (reference != nullptr && block.callbackNanos > 0) {
+                    reference->logObservedDelay(block.callbackNanos);
+                }
                 return;
             }
         }
@@ -214,7 +252,7 @@ public:
     }
 
     // Call somente após ter fechado o input stream com sucesso.
-    void logToneCandidates(int32_t sampleRate, int32_t channels) const {
+    void logToneCandidates(int32_t sampleRate, int32_t channels, const ToneCallback* reference = nullptr) const {
         if (sampleRate < 100 || channels != 1) {
             __android_log_print(
                 ANDROID_LOG_WARN, "GONG",
@@ -256,7 +294,7 @@ public:
                     1000.0 * start / sampleRate, score
                 );
 
-                logCandidateBlock(start);
+                logCandidateBlock(start, reference);
 
                 lastCandidate = start;
                 candidates++;
@@ -349,6 +387,7 @@ private:
     std::shared_ptr<oboe::AudioStream> stream;
     std::shared_ptr<InputCallback> inputCallback;
     std::shared_ptr<oboe::AudioStream> inputStream;
+    std::shared_ptr<ToneCallback> inputReference;
 };
 
 static AudioEngine engine;
@@ -564,6 +603,8 @@ int AudioEngine::startInput() {
         inputStream->getChannelCount()
     );
 
+    inputReference = callback;
+
     result = inputStream->requestStart();
 
     if (result != oboe::Result::OK) {
@@ -624,9 +665,22 @@ int AudioEngine::stopInput() {
 
     inputCallback->logCaptureStats();
 
+    const ToneCallback* reference = nullptr;
+
+    if (stream == nullptr && inputReference != nullptr) {
+        reference = inputReference.get();
+    } else {
+        __android_log_print(
+            ANDROID_LOG_WARN, "GONG",
+            "Delay comparison skipped: stop output first and start it before input"
+        );
+    }
+
+
     inputCallback->logToneCandidates(
         inputStream->getSampleRate(),
-        inputStream->getChannelCount()
+        inputStream->getChannelCount(),
+        reference
     );
 
     __android_log_print(
@@ -638,6 +692,7 @@ int AudioEngine::stopInput() {
 
     inputStream.reset();
     inputCallback.reset();
+    inputReference.reset();
     return 0;
 }
 
