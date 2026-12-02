@@ -137,6 +137,41 @@ const inputMeterStatus = document.getElementById('input-meter-status') as HTMLPa
 
 let inputStartPending = false;
 
+const recordButton = document.getElementById('record') as HTMLButtonElement;
+const recordAction = recordButton.querySelector('.record-action') as HTMLSpanElement;
+const recordTime = recordButton.querySelector('.time') as HTMLSpanElement;
+const appStatus = document.querySelector('.header .status') as HTMLSpanElement;
+const engineStatus = document.getElementById('engine-status') as HTMLParagraphElement;
+
+type CaptureState = 'ready' | 'requesting' | 'recording' | 'stopping' | 'stopped' | 'recovery';
+let captureState: CaptureState = 'ready';
+
+function showCaptureState(state: CaptureState, message: string) {
+    captureState = state;
+    const canStop = state === 'recording' || state === 'recovery';
+    recordButton.disabled = state === 'requesting' || state === 'stopping' || state === 'stopped';
+    recordButton.dataset.action = canStop ? 'stop' : 'record';
+    recordButton.setAttribute('aria-pressed', String(state === 'recording'));
+    recordButton.setAttribute('aria-label', canStop ? 'Stop recording' : 'Record first take');
+    recordAction.textContent = canStop ? 'STOP' : state === 'stopped' ? 'TAKE' : 'RECORD';
+    // Duration will come from native recorded-frame counts, not a UI clock.
+    recordTime.textContent = state === 'ready' ? '00:00' : '—:—';
+    appStatus.dataset.state = state;
+    appStatus.textContent = {
+        ready: 'READY', requesting: 'MIC ACCESS', recording: 'REC',
+        stopping: 'STOPPING', stopped: 'TAKE RECORDED', recovery: 'CHECK AUDIO'
+    }[state];
+    engineStatus.textContent = message;
+}
+
+recordButton.addEventListener('click', async () => {
+    if (captureState === 'recording' || captureState === 'recovery') {
+        await stopInput();
+    } else if (captureState === 'ready') {
+        await startInput();
+    }
+});
+
 const meter = document.querySelector('.input-meter') as HTMLElement;
 const meterFill = document.getElementById('input-meter-fill') as unknown as SVGPathElement;
 const meterValue = document.getElementById('input-meter-value') as HTMLOutputElement;
@@ -207,12 +242,13 @@ function startMeter() {
     void update();
 }
 
-startInputButton.addEventListener('click', async () => {
+async function startInput() {
     if (inputStartPending) {
         return;
     }
 
     inputStartPending = true;
+    showCaptureState('requesting', 'Requesting microphone permission…');
     startInputButton.disabled = true;
     microphoneButton.disabled = true;
     inputStatus.textContent = 'Starting native microphone…';
@@ -223,6 +259,7 @@ startInputButton.addEventListener('click', async () => {
         const granted = await requestMicrophonePermission();
 
         if (!granted) {
+            showCaptureState('ready', 'Microphone permission denied. Tap Record to try again.');
             inputStatus.textContent = 'Microphone permission denied.';
             startInputButton.disabled = false;
             microphoneButton.disabled = false;
@@ -236,10 +273,16 @@ startInputButton.addEventListener('click', async () => {
         inputStatus.textContent = 'Starting native microphone…';
 
         await AudioService.StartInput();
+        if (document.visibilityState !== 'visible') {
+            await stopInput();
+            return;
+        }
+        showCaptureState('recording', 'Recording the first 3 seconds. Tap the square to stop.');
         inputStatus.textContent = 'Native microphone running.';
         startMeter();
         stopInputButton.disabled = false;
     } catch (error) {
+        showCaptureState('recovery', 'Could not start recording. Tap Stop before trying again.');
         inputStatus.textContent = 'Could not start input. Check Android microphone permission and the logs.';
         startInputButton.disabled = false;
         stopInputButton.disabled = false;
@@ -248,9 +291,14 @@ startInputButton.addEventListener('click', async () => {
     } finally {
         inputStartPending = false;
     }
-});
+}
+
+startInputButton.addEventListener('click', startInput);
 
 async function stopInput() {
+    const wasCapturing = captureState === 'recording' || captureState === 'stopping';
+    const wasStopped = captureState === 'stopped';
+    showCaptureState('stopping', 'Stopping microphone…');
     stopMeter();
     startInputButton.disabled = true;
     stopInputButton.disabled = true;
@@ -258,12 +306,18 @@ async function stopInput() {
 
     try {
         await AudioService.StopInput();
+        if (wasCapturing || wasStopped) {
+            showCaptureState('stopped', 'Capture stopped. Playback, Retry and Keep are not available yet.');
+        } else {
+            showCaptureState('ready', 'Tap the circle to record. First takes are currently limited to 3 seconds.');
+        }
         inputStatus.textContent = 'Input stopped.';
         inputMeterState.textContent = 'INACTIVE';
         inputMeterStatus.textContent = 'Microphone idle.';
         startInputButton.disabled = false;
         microphoneButton.disabled = false;
     } catch (error) {
+        showCaptureState('recovery', 'Could not stop recording. Tap Stop to retry.');
         inputStatus.textContent = 'Could not stop input. Try again.';
         stopInputButton.disabled = false;
         console.error('Stop input:', error);

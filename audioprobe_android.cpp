@@ -9,6 +9,7 @@
 #include <vector>
 #include <time.h>
 #include <array>
+#include <utility>
 
 static int64_t monotonicNanos() {
     timespec now{};
@@ -307,6 +308,13 @@ public:
         );
     }
 
+    // Call uma vez, após fechar o stream e terminar os diagnósticos
+    std::vector<float> releaseCapture() {
+        const uint32_t count = capturedSamples.load(std::memory_order_acquire);
+
+        captured.resize(count);
+        return std::move(captured);
+    }
 
     oboe::DataCallbackResult onAudioReady(
             oboe::AudioStream* stream,
@@ -374,6 +382,12 @@ static_assert(std::atomic<float>::is_always_lock_free);
 
 static_assert(std::atomic<int64_t>::is_always_lock_free);
 
+struct RecordedTake {
+    std::vector<float>samples;
+    int32_t sampleRate = 0;
+    int32_t channels = 0;
+};
+
 class AudioEngine {
 public:
     int start();
@@ -388,6 +402,8 @@ private:
     std::shared_ptr<InputCallback> inputCallback;
     std::shared_ptr<oboe::AudioStream> inputStream;
     std::shared_ptr<ToneCallback> inputReference;
+
+    RecordedTake take;
 };
 
 static AudioEngine engine;
@@ -689,6 +705,29 @@ int AudioEngine::stopInput() {
         static_cast<long long>(
             inputCallback->firstCallbackNanos.load(std::memory_order_acquire))
     );
+
+    const int32_t sampleRate = inputStream->getSampleRate();
+    const int32_t channels = inputStream->getChannelCount();
+
+    auto samples = inputCallback->releaseCapture();
+
+    if (!samples.empty()) {
+        take.samples = std::move(samples);
+        take.sampleRate = sampleRate;
+        take.channels = channels;
+
+        const double duration = take.samples.size() / (static_cast<double>(sampleRate) * channels);
+        
+        __android_log_print(
+            ANDROID_LOG_INFO, "GONG",
+            "Take retained: samples=%zu, rate=%d, channels=%d, duration=%.3f s",
+            take.samples.size(),
+            static_cast<int>(sampleRate),
+            static_cast<int>(channels),
+            duration
+        );
+    }
+
 
     inputStream.reset();
     inputCallback.reset();

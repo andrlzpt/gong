@@ -96,6 +96,8 @@ button:focus-visible, summary:focus-visible { outline: 3px solid var(--focus-rin
 .center-button .minor { top: 17%; font-size: 8px; }
 .center-button .record-action { top: 75%; justify-content: center; font-size: 9px; }
 .center-button .time { top: 86%; font-size: 15px; font-weight: 500; }
+.center-button[data-action="stop"] .record-symbol { border-radius: 4px; width: 26%; }
+.status[data-state="recording"] { color: var(--color-record); }
 .loop-counter { margin: 16px 0 0; text-align: center; color: var(--color-text-muted); font: 12px ui-monospace, monospace; }
 .input-meter { color: var(--color-text); }
 .input-meter-track, .input-meter-fill { fill: none; stroke-width: 7; stroke-linecap: butt; }
