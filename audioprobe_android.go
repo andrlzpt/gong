@@ -10,6 +10,7 @@ int gong_audio_stop(void);
 int gong_audio_input_start(void);
 int gong_audio_input_stop(void);
 float gong_audio_input_peak(void);
+int gong_audio_take_play(void);
 */
 import "C"
 import "fmt"
@@ -49,4 +50,11 @@ func readAudioInputPeak() (float64, error) {
 		return 0, fmt.Errorf("microphone input has no reading available")
 	}
 	return peak, nil
+}
+
+func playAudioTake() error {
+	if result := int(C.gong_audio_take_play()); result != 0 {
+		return fmt.Errorf("play take failed: code %d", result)
+	}
+	return nil
 }

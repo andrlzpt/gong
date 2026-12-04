@@ -23,3 +23,7 @@ func stopAudioInput() error {
 func readAudioInputPeak() (float64, error) {
 	return 0, errors.New("native audio input is available only on Android")
 }
+
+func playAudioTake() error {
+	return errors.New("native audio play is available only on Android")
+}

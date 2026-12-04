@@ -102,19 +102,37 @@ startOutputButton.addEventListener('click', async () => {
     }
 });
 
-async function stopOutput() {
+async function stopOutput(): Promise<boolean> {
+    playbackGeneration++;
+    const stoppingPreview = playbackState !== 'idle';
+    if (stoppingPreview) {
+        playbackState = 'stopping';
+        refreshPreviewControls();
+    }
     startOutputButton.disabled = true;
     stopOutputButton.disabled = true;
     outputStatus.textContent = 'Stopping output…';
 
     try {
         await AudioService.StopOutput();
+        playbackState = 'idle';
+        refreshPreviewControls();
+        if (stoppingPreview && takeAvailable) {
+            engineStatus.textContent = 'Take ready. Listen again, or stop here.';
+        }
         outputStatus.textContent = 'Output stopped.';
         startOutputButton.disabled = false;
+        return true;
     } catch (error) {
+        if (stoppingPreview) {
+            playbackState = 'recovery';
+            refreshPreviewControls();
+            engineStatus.textContent = 'Could not stop preview. Tap Stop to retry.';
+        }
         outputStatus.textContent = 'Could not stop output. Try again.';
         stopOutputButton.disabled = false;
         console.error('Stop output:', error);
+        return false;
     }
 };
 
@@ -142,6 +160,11 @@ const recordAction = recordButton.querySelector('.record-action') as HTMLSpanEle
 const recordTime = recordButton.querySelector('.time') as HTMLSpanElement;
 const appStatus = document.querySelector('.header .status') as HTMLSpanElement;
 const engineStatus = document.getElementById('engine-status') as HTMLParagraphElement;
+const listenButton = document.getElementById('listen') as HTMLButtonElement;
+
+let takeAvailable = false;
+let playbackState: 'idle' | 'starting' | 'playing' | 'stopping' | 'recovery' = 'idle';
+let playbackGeneration = 0;
 
 type CaptureState = 'ready' | 'requesting' | 'recording' | 'stopping' | 'stopped' | 'recovery';
 let captureState: CaptureState = 'ready';
@@ -153,7 +176,7 @@ function showCaptureState(state: CaptureState, message: string) {
     recordButton.dataset.action = canStop ? 'stop' : 'record';
     recordButton.setAttribute('aria-pressed', String(state === 'recording'));
     recordButton.setAttribute('aria-label', canStop ? 'Stop recording' : 'Record first take');
-    recordAction.textContent = canStop ? 'STOP' : state === 'stopped' ? 'TAKE' : 'RECORD';
+    recordAction.textContent = canStop ? 'STOP' : 'RECORD';
     // Duration will come from native recorded-frame counts, not a UI clock.
     recordTime.textContent = state === 'ready' ? '00:00' : '—:—';
     appStatus.dataset.state = state;
@@ -162,7 +185,62 @@ function showCaptureState(state: CaptureState, message: string) {
         stopping: 'STOPPING', stopped: 'TAKE RECORDED', recovery: 'CHECK AUDIO'
     }[state];
     engineStatus.textContent = message;
+    refreshPreviewControls();
 }
+
+function refreshPreviewControls() {
+    const busy = playbackState === 'starting' || playbackState === 'stopping';
+    const canStop = playbackState === 'playing' || playbackState === 'recovery';
+    const canListen = captureState === 'stopped' && takeAvailable;
+    listenButton.disabled = busy || (!canStop && !canListen);
+    listenButton.textContent = canStop ? '■ Stop preview' : '▷ Listen';
+    listenButton.setAttribute('aria-label', canStop ? 'Stop take preview' : 'Listen to recorded take');
+    listenButton.setAttribute('aria-pressed', String(playbackState === 'playing'));
+
+    if (captureState === 'stopped') {
+        appStatus.dataset.state = canStop ? 'preview' : 'stopped';
+        appStatus.textContent = busy ? 'PLEASE WAIT' : canStop ? 'PREVIEW' : 'TAKE READY';
+    }
+}
+
+async function toggleTakePreview() {
+    if (playbackState === 'starting' || playbackState === 'stopping') {
+        return;
+    }
+    if (playbackState !== 'idle') {
+        await stopOutput();
+        return;
+    }
+    if (!takeAvailable || captureState !== 'stopped') {
+        return;
+    }
+
+    const generation = ++playbackGeneration;
+    playbackState = 'starting';
+    refreshPreviewControls();
+    engineStatus.textContent = 'Opening take preview…';
+
+    try {
+        await AudioService.PlayTake();
+        if (generation !== playbackGeneration || document.visibilityState !== 'visible') {
+            await stopOutput();
+            return;
+        }
+        playbackState = 'playing';
+        refreshPreviewControls();
+        engineStatus.textContent = 'Preview plays once. Tap Stop to close preview before listening again.';
+    } catch (error) {
+        if (generation !== playbackGeneration) {
+            return;
+        }
+        playbackState = 'recovery';
+        refreshPreviewControls();
+        engineStatus.textContent = 'Could not play take. Tap Stop to reset the output and try again.';
+        console.error('Play take:', error);
+    }
+}
+
+listenButton.addEventListener('click', toggleTakePreview);
 
 recordButton.addEventListener('click', async () => {
     if (captureState === 'recording' || captureState === 'recovery') {
@@ -247,6 +325,13 @@ async function startInput() {
         return;
     }
 
+    if (playbackState !== 'idle') {
+        const stopped = await stopOutput();
+        if (!stopped) {
+            return;
+        }
+    }
+
     inputStartPending = true;
     showCaptureState('requesting', 'Requesting microphone permission…');
     startInputButton.disabled = true;
@@ -273,6 +358,7 @@ async function startInput() {
         inputStatus.textContent = 'Starting native microphone…';
 
         await AudioService.StartInput();
+        takeAvailable = false;
         if (document.visibilityState !== 'visible') {
             await stopInput();
             return;
@@ -307,7 +393,8 @@ async function stopInput() {
     try {
         await AudioService.StopInput();
         if (wasCapturing || wasStopped) {
-            showCaptureState('stopped', 'Capture stopped. Playback, Retry and Keep are not available yet.');
+            takeAvailable = true;
+            showCaptureState('stopped', 'Take ready. Tap Listen to hear it.');
         } else {
             showCaptureState('ready', 'Tap the circle to record. First takes are currently limited to 3 seconds.');
         }

@@ -40,3 +40,10 @@ func (s *AudioService) ReadInputPeak() (float64, error) {
 
 	return readAudioInputPeak()
 }
+
+func (s *AudioService) PlayTake() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return playAudioTake()
+}

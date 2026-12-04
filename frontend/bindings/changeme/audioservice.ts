@@ -5,6 +5,10 @@
 // @ts-ignore: Unused imports
 import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wailsio/runtime";
 
+export function PlayTake(): $CancellablePromise<void> {
+    return $Call.ByID(2349565626);
+}
+
 export function ReadInputPeak(): $CancellablePromise<number> {
     return $Call.ByID(1354927794);
 }

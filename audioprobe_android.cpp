@@ -388,6 +388,46 @@ struct RecordedTake {
     int32_t channels = 0;
 };
 
+class TakePlaybackCallback : public oboe::AudioStreamDataCallback {
+private:
+    const std::vector<float> samples;
+    size_t position = 0;
+
+public:
+    std::atomic<bool> finished{false};
+
+    explicit TakePlaybackCallback(const RecordedTake& take) 
+        : samples(take.samples) {
+    }
+
+    oboe::DataCallbackResult onAudioReady(
+            oboe::AudioStream* stream,
+            void* audioData,
+            int32_t numFrames) override {
+
+        auto* output = static_cast<float*>(audioData);
+
+        const size_t requested = static_cast<size_t>(numFrames) * stream->getChannelCount();
+
+        std::fill_n(output, requested, 0.0f);
+
+        const size_t remaining = samples.size() - position;
+        const size_t toCopy = std::min(requested, remaining);
+
+        if (toCopy > 0) {
+            std::copy_n(samples.data() + position, toCopy, output);
+            position += toCopy;
+        }
+
+        if(position == samples.size()) {
+            finished.store(true, std::memory_order_release);
+        }
+
+        return oboe::DataCallbackResult::Continue;
+    }
+
+};
+
 class AudioEngine {
 public:
     int start();
@@ -395,6 +435,7 @@ public:
     int startInput();
     int stopInput();
     float readInputPeak();
+    int playTake();
 
 private:
     std::shared_ptr<ToneCallback> callback;
@@ -402,6 +443,8 @@ private:
     std::shared_ptr<InputCallback> inputCallback;
     std::shared_ptr<oboe::AudioStream> inputStream;
     std::shared_ptr<ToneCallback> inputReference;
+    std::shared_ptr<TakePlaybackCallback> playbackCallback;
+    std::shared_ptr<oboe::AudioStream> playbackStream;
 
     RecordedTake take;
 };
@@ -546,6 +589,23 @@ static void logLatency(const char* name, oboe::AudioStream* audioStream) {
 }
 
 int AudioEngine::stop() {
+    if (playbackStream != nullptr) {
+        const oboe::Result result = playbackStream->close();
+
+        __android_log_print(
+            ANDROID_LOG_INFO, "GONG",
+            "Take playback close: %s", oboe::convertToText(result)
+        );
+
+        if (result != oboe::Result::OK) {
+            return -1;
+        }
+
+        playbackStream.reset();
+        playbackCallback.reset();
+    }
+
+
     if (stream == nullptr) {
         return 0;
     }
@@ -585,6 +645,75 @@ int AudioEngine::stop() {
     stream.reset();
     callback.reset();
     return 0;
+}
+
+int AudioEngine::playTake() {
+    if (inputStream != nullptr ||
+        take.samples.empty() ||
+        take.sampleRate <= 0 ||
+        take.channels <= 0) {
+        __android_log_print(
+            ANDROID_LOG_ERROR, "GONG",
+            "Cannot play take: stop recording and retain a valid take first"
+        );
+        return -1;
+    }
+
+    if (stop() != 0) {
+        return -1;
+    }
+
+    playbackCallback = std::make_shared<TakePlaybackCallback>(take);
+
+    oboe::AudioStreamBuilder builder;
+    builder.setDirection(oboe::Direction::Output);
+    builder.setPerformanceMode(oboe::PerformanceMode::LowLatency);
+    builder.setSharingMode(oboe::SharingMode::Exclusive);
+    builder.setFormat(oboe::AudioFormat::Float);
+    builder.setSampleRate(take.sampleRate);
+    builder.setChannelCount(take.channels);
+    builder.setDataCallback(playbackCallback);
+
+    oboe::Result result = builder.openStream(playbackStream);
+
+    if (result != oboe::Result::OK) {
+        __android_log_print(
+            ANDROID_LOG_ERROR, "GONG",
+            "Open take playback failed: %s", oboe::convertToText(result)
+        );
+        playbackStream.reset();
+        playbackCallback.reset();
+        return -1;
+    }
+
+    if (playbackStream->getSampleRate() != take.sampleRate ||
+        playbackStream->getChannelCount() != take.channels ||
+        playbackStream->getFormat() != oboe::AudioFormat::Float) {
+        __android_log_print(
+            ANDROID_LOG_ERROR, "GONG",
+            "Take playback format mismatch"
+        );
+        stop();
+        return -1;
+    }
+
+    result = playbackStream->requestStart();
+
+    if (result != oboe::Result::OK) {
+        __android_log_print(
+            ANDROID_LOG_ERROR, "GONG",
+            "Start take playback failed: %s", oboe::convertToText(result)
+        );
+        stop();
+        return -1;
+    }
+
+    __android_log_print(
+        ANDROID_LOG_INFO, "GONG",
+        "Take playback started"
+    );
+    return 0;
+
 }
 
 int AudioEngine::startInput() {
@@ -763,4 +892,8 @@ extern "C" int gong_audio_input_stop(void) {
 
 extern "C" float gong_audio_input_peak(void) {
     return engine.readInputPeak();
+}
+
+extern "C" int gong_audio_take_play(void) {
+    return engine.playTake();
 }
